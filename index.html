@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>喂小猪到 2027</title>
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#8fc4e3}
+  html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none;background:#8fc4e3}
   body{font-family:"Yuanti SC","PingFang SC","Microsoft YaHei",sans-serif;color:#4a2c22;
-    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+    -webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
   canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
   #say{position:fixed;left:0;right:0;text-align:center;pointer-events:none;padding:0 16px}
   #say p{margin:0;font-size:17px;line-height:1.5}
@@ -24,6 +24,7 @@
 <script>
 /* ====== 想改文字，改这里就行 ====== */
 const TEXT = {
+  loading: '小猪正在赶来……',
   hint: '把胡萝卜喂给小猪，就到 2027 啦',
   eating: '咔嚓咔嚓……',
   done: '新年快乐！',
@@ -49,19 +50,22 @@ function felt(w, h, base, o = {}) {
   x.save(); base(x); x.restore();
   const px = x.getImageData(0, 0, c.width, c.height).data;
   x.globalCompositeOperation = 'source-over';
-  const n = w * h * density;
+  const n = w * h * density * .75;
   for (let i = 0; i < n; i++) {
     const X = Math.random() * c.width | 0, Y = Math.random() * c.height | 0, k = (Y * c.width + X) * 4;
     if (px[k + 3] < 200) continue;
     const ux = (X - c.width / 2) / R, uy = (Y - c.height / 2) / R;
     const v = rnd(-vary, vary * .9), a = dir(ux, uy) + rnd(-.9, .9), L = len * rnd(.5, 1.1), b = a + rnd(-.7, .7);
     x.strokeStyle = `rgba(${px[k] + v | 0},${px[k + 1] + v | 0},${px[k + 2] + v | 0},.62)`;
-    x.lineWidth = thick * rnd(.6, 1.2);
+    x.lineWidth = thick * rnd(.7, 1.35);
     x.beginPath(); x.moveTo(ux, uy);
     x.quadraticCurveTo(ux + Math.cos(a) * L * .5, uy + Math.sin(a) * L * .5, ux + Math.cos(b) * L, uy + Math.sin(b) * L);
     x.stroke();
   }
-  return { c, w, h };
+  // 换成普通画布再用：上面那张在内存里读写，手机每帧拿它来画会很卡
+  const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
+  out.getContext('2d').drawImage(c, 0, 0);
+  return { c: out, w, h };
 }
 const put = (s, x = 0, y = 0) => g.drawImage(s.c, x - s.w / 2, y - s.h / 2, s.w, s.h);
 function glow(x, cx, cy, r, col, a, sx = 1, sy = 1) { // 只染在已有形状上的柔光
@@ -129,6 +133,7 @@ function bake() {
   {
     const x = S.arm.c.getContext('2d'), q = x.createLinearGradient(-38, 0, -2, 0);
     q.addColorStop(0, 'rgba(0,0,0,1)'); q.addColorStop(1, 'rgba(0,0,0,0)');
+    x.setTransform(R, 0, 0, R, S.arm.c.width / 2, S.arm.c.height / 2);
     x.globalCompositeOperation = 'destination-out'; x.fillStyle = q; x.fillRect(-65, -45, 130, 90);
   }
   S.snout = felt(100, 76, x => {
@@ -230,21 +235,22 @@ function chime() {
 /* ---------- 操作 ---------- */
 const toWorld = e => ({ x: (e.clientX - ox) / K, y: (e.clientY - oy) / K });
 const along = (c, d) => ({ x: c.x - Math.sin(c.r) * d, y: c.y + Math.cos(c.r) * d });
-function nearCarrot(p) {
-  for (let d = 0; d <= 200; d += 20) { const q = along(car, d); if (Math.hypot(p.x - q.x, p.y - q.y) < 42) return true; }
+function nearCarrot(p, r = 42) {
+  for (let d = 0; d <= 200; d += 20) { const q = along(car, d); if (Math.hypot(p.x - q.x, p.y - q.y) < r) return true; }
   return false;
 }
-cv.addEventListener('pointerdown', e => {
+function press(e, reach) {
   wake(); const p = toWorld(e);
-  if ((mode === 'idle' || mode === 'back') && nearCarrot(p)) {
-    cv.setPointerCapture(e.pointerId); ptr = p; downAt = { x: p.x, y: p.y, far: false }; go('drag');
-  } else if (Math.hypot(p.x, p.y - 60) < 190) poke = 1;
-});
-cv.addEventListener('pointermove', e => {
-  const p = toWorld(e);
-  if (mode === 'drag') { ptr = p; if (Math.hypot(p.x - downAt.x, p.y - downAt.y) > 8) downAt.far = true; }
-  cv.style.cursor = mode === 'drag' ? 'grabbing' : mode === 'idle' && nearCarrot(p) ? 'grab' : 'default';
-});
+  if ((mode === 'idle' || mode === 'back') && nearCarrot(p, reach)) {
+    ptr = p; downAt = { x: p.x, y: p.y, far: false }; go('drag'); return true;
+  }
+  if (Math.hypot(p.x, p.y - 60) < 190) poke = 1;
+}
+function move(e) {
+  if (mode !== 'drag') return;
+  ptr = toWorld(e);
+  if (Math.hypot(ptr.x - downAt.x, ptr.y - downAt.y) > 8) downAt.far = true;
+}
 // 胡萝卜从尖头到中段，离嘴最近的距离
 function mouthGap() {
   return Math.min(...[0, 30, 60, 90].map(d => { const q = along(car, d); return Math.hypot(q.x - MOUTH.x, q.y - MOUTH.y); }));
@@ -254,8 +260,22 @@ const release = () => {
   const face = Math.hypot(ptr.x - MOUTH.x, ptr.y - MOUTH.y) < 150 || mouthGap() < 90; // 松手时在脸附近也算喂到
   go(face || !downAt.far ? 'fly' : 'back');
 }; // 轻点一下也会自动喂
-cv.addEventListener('pointerup', release);
-cv.addEventListener('pointercancel', release);
+// 手指：直接用触摸事件，并拦住页面滑动，微信等内置浏览器里也能拖
+let finger = null;
+const mine = e => [...e.changedTouches].find(t => t.identifier === finger);
+cv.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (mode === 'drag') return;
+  const t = e.changedTouches[0]; if (press(t, 62)) finger = t.identifier;
+}, { passive: false });
+cv.addEventListener('touchmove', e => { e.preventDefault(); const t = mine(e); if (t) move(t); }, { passive: false });
+for (const k of ['touchend', 'touchcancel']) cv.addEventListener(k, e => { wake(); if (mine(e)) { finger = null; release(); } });
+// 鼠标：在窗口上监听，拖出画面也不会断
+cv.addEventListener('mousedown', e => { if (e.button === 0) press(e); });
+addEventListener('mousemove', e => {
+  move(e); cv.style.cursor = mode === 'drag' ? 'grabbing' : mode === 'idle' && nearCarrot(toWorld(e)) ? 'grab' : 'default';
+});
+addEventListener('mouseup', () => { if (finger === null) release(); });
 cv.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && mode === 'idle') { e.preventDefault(); wake(); go('fly'); }
 });
@@ -419,11 +439,15 @@ function draw() {
   for (const p of parts) at(p.x, p.y, p.a, p.s, p.s, () => put(S.pom[p.c]));
 }
 
-bake(); go('idle'); layout(); addEventListener('resize', layout);
-let last = performance.now();
-requestAnimationFrame(function loop(n) {
-  update(clamp((n - last) / 1000, 0, .05)); last = n; draw(); requestAnimationFrame(loop);
-});
+layout(); l1.textContent = TEXT.loading; // 先让文字露面，再去铺绒毛
+let last;
+requestAnimationFrame(() => setTimeout(() => {
+  bake(); go('idle'); addEventListener('resize', layout);
+  last = performance.now();
+  requestAnimationFrame(function loop(n) {
+    update(clamp((n - last) / 1000, 0, .05)); last = n; draw(); requestAnimationFrame(loop);
+  });
+}));
 </script>
 </body>
 </html>
