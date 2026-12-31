@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>喂小猪到 2027</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#8fc4e3}
+  body{font-family:"Yuanti SC","PingFang SC","Microsoft YaHei",sans-serif;color:#4a2c22;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+  #say{position:fixed;left:0;right:0;text-align:center;pointer-events:none;padding:0 16px}
+  #say p{margin:0;font-size:17px;line-height:1.5}
+  #say.done p:first-child{font-size:26px;font-weight:700;line-height:1.35}
+  #again{display:none;margin-top:10px;pointer-events:auto;font:inherit;font-size:15px;color:#4a2c22;
+    background:#fff6ec;border:0;border-radius:22px;padding:11px 22px;cursor:pointer}
+  #say.done #again{display:inline-block}
+  #again:focus-visible,canvas:focus-visible{outline:3px solid #e8702a;outline-offset:-3px}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" role="button" aria-label="喂小猪吃胡萝卜，按回车也可以"></canvas>
+<div id="say" aria-live="polite"><p id="l1"></p><p id="l2"></p><button id="again">再喂一根</button></div>
+<script>
+/* ====== 想改文字，改这里就行 ====== */
+const TEXT = {
+  hint: '把胡萝卜喂给小猪，就到 2027 啦',
+  eating: '咔嚓咔嚓……',
+  done: '新年快乐！',
+  done2: '2027，好运源源不断'
+};
+
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const say = document.getElementById('say'), l1 = document.getElementById('l1'), l2 = document.getElementById('l2');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const TAU = Math.PI * 2, D = Math.PI / 180, R = 2.4; // R: 贴图每单位像素
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mix = (a, b, t) => a + (b - a) * t;
+
+/* ---------- 毛绒贴图：先画带明暗的底色，再取底色一根根铺绒毛 ---------- */
+function felt(w, h, base, o = {}) {
+  const { len = 7, density = .5, dir = (x, y) => Math.atan2(y, x), vary = 16, thick = .8 } = o;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(w * R); c.height = Math.ceil(h * R);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.setTransform(R, 0, 0, R, c.width / 2, c.height / 2);
+  x.lineCap = x.lineJoin = 'round';
+  x.save(); base(x); x.restore();
+  const px = x.getImageData(0, 0, c.width, c.height).data;
+  x.globalCompositeOperation = 'source-over';
+  const n = w * h * density;
+  for (let i = 0; i < n; i++) {
+    const X = Math.random() * c.width | 0, Y = Math.random() * c.height | 0, k = (Y * c.width + X) * 4;
+    if (px[k + 3] < 200) continue;
+    const ux = (X - c.width / 2) / R, uy = (Y - c.height / 2) / R;
+    const v = rnd(-vary, vary * .9), a = dir(ux, uy) + rnd(-.9, .9), L = len * rnd(.5, 1.1), b = a + rnd(-.7, .7);
+    x.strokeStyle = `rgba(${px[k] + v | 0},${px[k + 1] + v | 0},${px[k + 2] + v | 0},.62)`;
+    x.lineWidth = thick * rnd(.6, 1.2);
+    x.beginPath(); x.moveTo(ux, uy);
+    x.quadraticCurveTo(ux + Math.cos(a) * L * .5, uy + Math.sin(a) * L * .5, ux + Math.cos(b) * L, uy + Math.sin(b) * L);
+    x.stroke();
+  }
+  return { c, w, h };
+}
+const put = (s, x = 0, y = 0) => g.drawImage(s.c, x - s.w / 2, y - s.h / 2, s.w, s.h);
+function glow(x, cx, cy, r, col, a, sx = 1, sy = 1) { // 只染在已有形状上的柔光
+  x.save(); x.globalCompositeOperation = 'source-atop'; x.translate(cx, cy); x.scale(sx, sy);
+  const q = x.createRadialGradient(0, 0, 0, 0, 0, r);
+  q.addColorStop(0, `rgba(${col},${a})`); q.addColorStop(.5, `rgba(${col},${a * .6})`); q.addColorStop(1, `rgba(${col},0)`);
+  x.fillStyle = q; x.beginPath(); x.arc(0, 0, r, 0, TAU); x.fill(); x.restore();
+}
+function rim(x, r0, r1, col, a, sx, sy, oy = 0) { // 边缘压暗，做出圆鼓鼓的体积
+  x.save(); x.globalCompositeOperation = 'source-atop'; x.translate(0, oy); x.scale(sx, sy);
+  const q = x.createRadialGradient(0, 0, r0, 0, 0, r1);
+  q.addColorStop(0, `rgba(${col},0)`); q.addColorStop(1, `rgba(${col},${a})`);
+  x.fillStyle = q; x.fillRect(-400, -400, 800, 800); x.restore();
+}
+function blob(x, a, b, n, wide = 0) {
+  x.beginPath();
+  for (let i = 0; i <= 90; i++) {
+    const t = i / 90 * TAU, c = Math.cos(t), s = Math.sin(t);
+    const py = b * Math.sign(s) * Math.abs(s) ** (2 / n);
+    x.lineTo(a * Math.sign(c) * Math.abs(c) ** (2 / n) * (1 + wide * py / b), py);
+  }
+  x.closePath(); x.fill();
+}
+const PINK = '#fdd6cc', SHADE = '214,122,108', WARM = '255,240,230';
+
+// 头、身体、小短腿是一整块绒布，一条连续的轮廓
+const half1 = [[90,-114,149,-94,149,-6],[149,56,132,86,110,103],[102,110,104,120,108,132],[116,156,121,186,118,218],[116,262,104,288,66,288],[36,288,24,282,17,270],[12,262,6,260,0,260]];
+function pigPath() {
+  const q = new Path2D(); q.moveTo(0, -114);
+  for (const c of half1) q.bezierCurveTo(...c);
+  let pts = [[0, -114], ...half1.flatMap(c => [[c[0], c[1]], [c[2], c[3]], [c[4], c[5]]])].reverse().map(([a, b]) => [-a, b]);
+  for (let i = 1; i < pts.length; i += 3) q.bezierCurveTo(...pts[i], ...pts[i + 1], ...pts[i + 2]);
+  q.closePath(); return q;
+}
+function edge(x, path, col, a, w) { // 沿轮廓向内柔和变暗
+  x.save(); x.globalCompositeOperation = 'source-atop'; x.strokeStyle = `rgba(${col},${a / 12})`;
+  for (let i = 1; i <= 12; i++) { x.lineWidth = w * i / 12; x.stroke(path); }
+  x.restore();
+}
+const S = {};
+function bake() {
+  S.pig = felt(340, 440, x => {
+    x.translate(0, -87);
+    const q = pigPath(); x.fillStyle = PINK; x.fill(q);
+    edge(x, q, SHADE, .5, 74);
+    glow(x, 0, 128, 100, SHADE, .17, 1.15, .34);   // 下巴下面一点点影子
+    glow(x, 0, 285, 120, SHADE, .32, 1.2, .4);
+    glow(x, -40, -60, 110, WARM, .7, 1.3, .8);
+    glow(x, 0, 200, 62, WARM, .5, 1.1, .9);
+    for (const s of [-1, 1]) glow(x, s * 97, 36, 46, '240,112,98', .72, 1, .85);
+  }, { len: 8, density: .6, vary: 13, dir: (x, y) => { // 头上的毛向外散，身上的毛向下顺
+    const wy = y + 87, t = clamp((wy - 60) / 80, 0, 1);
+    return Math.atan2(mix((wy + 20) / 100, 1, t), mix(x / 110, x / 200, t));
+  } });
+  S.ear = felt(100, 100, x => {
+    x.fillStyle = PINK; x.beginPath(); x.moveTo(-34, 34); x.bezierCurveTo(-34, -8, -16, -34, 2, -34); x.bezierCurveTo(22, -34, 34, -4, 34, 34); x.closePath(); x.fill();
+    rim(x, 18, 46, SHADE, .4, 1, 1, 6);
+    glow(x, 2, 8, 24, '236,136,124', .45);
+  }, { len: 7, vary: 13 });
+  // 小短手：肩膀那头渐渐透明，直接融进身体，没有接缝
+  S.arm = felt(130, 90, x => {
+    const q = new Path2D('M-44 -29C-10 -30 20 -25 32 -19C50 -9 50 9 32 19C20 25 -10 30 -44 29Z');
+    x.fillStyle = PINK; x.fill(q); edge(x, q, SHADE, .42, 34);
+  }, { len: 7, vary: 13, dir: () => 0 });
+  {
+    const x = S.arm.c.getContext('2d'), q = x.createLinearGradient(-38, 0, -2, 0);
+    q.addColorStop(0, 'rgba(0,0,0,1)'); q.addColorStop(1, 'rgba(0,0,0,0)');
+    x.globalCompositeOperation = 'destination-out'; x.fillStyle = q; x.fillRect(-65, -45, 130, 90);
+  }
+  S.snout = felt(100, 76, x => {
+    x.fillStyle = '#f7b0a4'; blob(x, 33, 23, 2.4);
+    rim(x, 14, 38, '196,84,76', .55, 1, .72, -4);
+    glow(x, -6, -10, 26, '255,205,192', .8, 1.2, .6);
+  }, { len: 3.4, density: 1.2, thick: .6 });
+  // 胡萝卜：原点在贴图中心，尖头朝上，y 从 -75 到 75
+  S.carrot = felt(90, 180, x => {
+    x.fillStyle = '#f58a35'; x.beginPath(); x.moveTo(0, -76);
+    x.bezierCurveTo(14, -74, 29, 10, 29, 48); x.bezierCurveTo(29, 80, -29, 80, -29, 48);
+    x.bezierCurveTo(-29, 10, -14, -74, 0, -76); x.fill();
+    x.globalCompositeOperation = 'source-atop'; x.strokeStyle = 'rgba(190,78,18,.55)'; x.lineWidth = 3.5;
+    for (const [a, y, l] of [[-1, 40, 20], [1, 18, 18], [-1, -8, 13], [1, -30, 9], [1, 58, 13]]) {
+      x.beginPath(); x.moveTo(a * 32, y); x.quadraticCurveTo(a * (32 - l * .6), y + 4, a * (30 - l), y + 1); x.stroke();
+    }
+    glow(x, 24, 20, 60, '196,70,20', .5, .35, 1.4);
+    glow(x, -9, 15, 60, '255,196,120', .75, .25, 1);
+  }, { len: 5, density: 1, dir: () => Math.PI / 2 });
+  S.leaf = felt(90, 90, x => { // 根部在 (0,36)，向上长
+    for (const [a, l, c] of [[-.6, 52, '#5c9a45'], [.6, 52, '#5c9a45'], [0, 64, '#7db956']]) {
+      x.save(); x.translate(0, 36); x.rotate(a); x.fillStyle = c; x.beginPath(); x.moveTo(0, 2);
+      x.bezierCurveTo(-19, -l * .4, -13, -l, 0, -l); x.bezierCurveTo(13, -l, 19, -l * .4, 0, 2); x.fill(); x.restore();
+    }
+    glow(x, 0, 36, 26, '50,95,45', .5);
+  }, { len: 5, density: 1.1, dir: () => -Math.PI / 2 });
+  // 毛绒数字，用圆头粗线写成，不依赖字体
+  const P = {
+    '2': 'M-19 -20C-17 -43 20 -43 19 -16C18 4 -12 20 -20 34L21 34',
+    '0': 'M0 -35C-28 -35 -28 35 0 35C28 35 28 -35 0 -35Z',
+    '6': 'M13 -35C-10 -26 -21 -4 -21 13C-21 42 21 42 21 14C21 -12 -17 -10 -20 11',
+    '7': 'M-20 -33L21 -33C6 -12 -4 10 -6 35',
+    '3': 'M-18 -27C-8 -42 18 -36 16 -18C15 -5 4 -3 -3 -3C10 -3 21 3 20 17C18 40 -12 40 -20 25',
+    '1': 'M-13 -22L4 -34L4 35'
+  };
+  const digit = (d, c, sh) => felt(92, 116, x => {
+    x.strokeStyle = c; x.lineWidth = 19; x.stroke(new Path2D(P[d]));
+    x.globalCompositeOperation = 'source-atop'; const q = x.createLinearGradient(0, -45, 0, 48);
+    q.addColorStop(.2, `rgba(${sh},0)`); q.addColorStop(1, `rgba(${sh},.5)`); x.fillStyle = q; x.fillRect(-46, -58, 92, 116);
+  }, { len: 4.5, density: 1.1, vary: 10 });
+  for (const d of '20361') S['d' + d] = digit(d, '#fffdf8', '176,196,214');
+  S.d7 = digit('7', '#f7913d', '206,78,22');
+  S.cloud = felt(250, 130, x => {
+    x.fillStyle = '#eef6fa';
+    for (const [a, b, r] of [[-62, 14, 28], [-24, -4, 40], [26, -8, 34], [64, 14, 26], [0, 18, 32]]) { x.beginPath(); x.arc(a, b, r, 0, TAU); x.fill(); }
+    glow(x, 0, 62, 100, '150,190,215', .7, 1.2, .5);
+  }, { len: 8, density: .35, vary: 8 });
+  S.pom = ['#f7913d', '#fff6ec', '#f08a80', '#7db956', '#ffd257'].map(c => felt(34, 34, x => {
+    x.fillStyle = c; x.beginPath(); x.arc(0, 0, 9, 0, TAU); x.fill(); glow(x, -3, -4, 8, '255,255,255', .5);
+  }, { len: 5, density: 1.6 }));
+}
+
+/* ---------- 布局 ---------- */
+let W, H, K, ox, oy, dpr;
+function layout() {
+  W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2.5);
+  cv.width = W * dpr; cv.height = H * dpr;
+  K = Math.min(W / 400, H / 800); ox = W / 2; oy = H / 2 - 82 * K;
+  placeText();
+}
+function placeText() { say.style.top = oy + (mode === 'done' ? 316 : 402) * K + 'px'; }
+
+/* ---------- 状态 ---------- */
+const MOUTH = { x: 0, y: 53 }, REST = { x: -95, y: 326, r: -75 * D };
+let mode = 'idle', T = 0, mt = 0; // mode: idle drag back fly eat leaf done
+let car = { ...REST, eaten: 0 }, from = null, ptr = { x: 0, y: 0 }, downAt = null;
+let open = 0, chew = 0, aL = -146 * D, aR = 32 * D, blink = 2, bites = 0, poke = 0, parts = [];
+function go(m) {
+  mode = m; mt = 0; from = { ...car };
+  say.className = m === 'done' ? 'done' : '';
+  const a = m === 'done' ? TEXT.done : m === 'eat' || m === 'leaf' ? TEXT.eating : TEXT.hint, b = m === 'done' ? TEXT.done2 : '';
+  if (l1.textContent !== a) l1.textContent = a;
+  l2.textContent = b; placeText();
+}
+
+/* ---------- 声音 ---------- */
+let ac;
+function wake() { try { ac = ac || new (window.AudioContext || webkitAudioContext)(); ac.resume(); } catch (e) {} }
+function crunch() {
+  if (!ac) return;
+  for (let i = 0; i < 4; i++) {
+    const t = ac.currentTime + i * .045, b = ac.createBuffer(1, 1600, ac.sampleRate), d = b.getChannelData(0);
+    for (let j = 0; j < 1600; j++) d[j] = (Math.random() * 2 - 1) * (1 - j / 1600) ** 3;
+    const s = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain();
+    s.buffer = b; f.type = 'bandpass'; f.frequency.value = rnd(1200, 2600); v.gain.value = .5;
+    s.connect(f).connect(v).connect(ac.destination); s.start(t);
+  }
+}
+function chime() {
+  if (!ac) return;
+  [523, 659, 784, 1047, 1319].forEach((f, i) => {
+    const t = ac.currentTime + i * .11, o = ac.createOscillator(), v = ac.createGain();
+    o.type = 'triangle'; o.frequency.value = f; v.gain.setValueAtTime(0, t);
+    v.gain.linearRampToValueAtTime(.16, t + .02); v.gain.exponentialRampToValueAtTime(.001, t + .9);
+    o.connect(v).connect(ac.destination); o.start(t); o.stop(t + 1);
+  });
+}
+
+/* ---------- 操作 ---------- */
+const toWorld = e => ({ x: (e.clientX - ox) / K, y: (e.clientY - oy) / K });
+const along = (c, d) => ({ x: c.x - Math.sin(c.r) * d, y: c.y + Math.cos(c.r) * d });
+function nearCarrot(p) {
+  for (let d = 0; d <= 200; d += 20) { const q = along(car, d); if (Math.hypot(p.x - q.x, p.y - q.y) < 42) return true; }
+  return false;
+}
+cv.addEventListener('pointerdown', e => {
+  wake(); const p = toWorld(e);
+  if ((mode === 'idle' || mode === 'back') && nearCarrot(p)) {
+    cv.setPointerCapture(e.pointerId); ptr = p; downAt = { x: p.x, y: p.y, far: false }; go('drag');
+  } else if (Math.hypot(p.x, p.y - 60) < 190) poke = 1;
+});
+cv.addEventListener('pointermove', e => {
+  const p = toWorld(e);
+  if (mode === 'drag') { ptr = p; if (Math.hypot(p.x - downAt.x, p.y - downAt.y) > 8) downAt.far = true; }
+  cv.style.cursor = mode === 'drag' ? 'grabbing' : mode === 'idle' && nearCarrot(p) ? 'grab' : 'default';
+});
+// 胡萝卜从尖头到中段，离嘴最近的距离
+function mouthGap() {
+  return Math.min(...[0, 30, 60, 90].map(d => { const q = along(car, d); return Math.hypot(q.x - MOUTH.x, q.y - MOUTH.y); }));
+}
+const release = () => {
+  if (mode !== 'drag') return;
+  const face = Math.hypot(ptr.x - MOUTH.x, ptr.y - MOUTH.y) < 150 || mouthGap() < 90; // 松手时在脸附近也算喂到
+  go(face || !downAt.far ? 'fly' : 'back');
+}; // 轻点一下也会自动喂
+cv.addEventListener('pointerup', release);
+cv.addEventListener('pointercancel', release);
+cv.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && mode === 'idle') { e.preventDefault(); wake(); go('fly'); }
+});
+document.getElementById('again').onclick = () => { bites = 0; car = { ...REST, eaten: 0 }; go('idle'); cv.focus({ preventScroll: true }); };
+
+/* ---------- 更新 ---------- */
+const ease = t => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+const BITE = .95;
+function update(dt) {
+  T += dt; mt += dt;
+  const f = r => 1 - Math.exp(-r * dt);
+  let wantOpen = 0, tl = -146 * D + Math.sin(T * 5) * .2 * (Math.sin(T * .9) > -.3 ? 1 : .15), tr = 32 * D;
+  chew = 0;
+  if (mode === 'drag') {
+    const near = clamp(1 - Math.hypot(ptr.x, ptr.y - 140) / 260, 0, 1);
+    car.r += (mix(-50 * D, 0, near) - car.r) * f(12);
+    const top = along({ x: ptr.x, y: ptr.y, r: car.r }, -90);
+    car.x += (top.x - car.x) * f(24); car.y += (top.y - car.y) * f(24);
+    const d = mouthGap();
+    wantOpen = clamp(1.5 - d / 140, 0, 1);
+    if (downAt.far && d < 48) go('eat');
+  } else if (mode === 'back' || mode === 'fly') {
+    const to = mode === 'back' ? REST : { ...MOUTH, r: 0 }, t = ease(clamp(mt / .6, 0, 1));
+    for (const k of ['x', 'y', 'r']) car[k] = mix(from[k], to[k], t);
+    if (mode === 'fly') wantOpen = 1;
+    if (mt > .6) go(mode === 'back' ? 'idle' : 'eat');
+  } else if (mode === 'eat') {
+    tl = -4 * D; tr = 184 * D;
+    car.x += (MOUTH.x - car.x) * f(14); car.y += (MOUTH.y - car.y) * f(14); car.r += (0 - car.r) * f(14);
+    const i = Math.floor(mt / BITE), u = mt / BITE - i;
+    wantOpen = u < .34 ? 1 : 0;
+    if (u >= .34) chew = Math.sin((u - .34) * 38) * (1 - u) * 1.4;
+    if (u >= .34 && bites <= i && bites < 3) {
+      bites++; crunch(); open = .1;
+      for (let k = 0; k < 9; k++) parts.push({ x: rnd(-12, 12), y: MOUTH.y + 6, vx: rnd(-110, 110), vy: rnd(-170, -20), g: 620, s: rnd(.18, .34), c: 0, a: 0, w: 0, life: 1.2 });
+    }
+    car.eaten += ([0, 52, 104, 152][bites] - car.eaten) * f(16);
+    if (mt > BITE * 3) { go('leaf'); }
+  } else if (mode === 'leaf') {
+    if (mt > .7) { go('done'); chime(); burst(); }
+  } else if (mode === 'done') {
+    tl = -138 * D + Math.sin(T * 9) * .22; tr = 318 * D - Math.sin(T * 9) * .22;
+    if (!calm && mt < 6 && Math.floor(mt / 1.3) > Math.floor((mt - dt) / 1.3)) burst(16);
+  }
+  open += (wantOpen - open) * f(16); aL += (tl - aL) * f(9); aR += (tr - aR) * f(9);
+  poke *= Math.exp(-4 * dt); blink -= dt; if (blink < -.14) blink = rnd(1.8, 4.5);
+  for (const p of parts) { p.vy += p.g * dt; p.vx *= 1 - .6 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.a += p.w * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+}
+function burst(n = 46) {
+  if (calm) n = 10;
+  const half = Math.min(W / K / 2, 420);
+  for (let i = 0; i < n; i++) {
+    const s = i % 2 ? 1 : -1;
+    parts.push({ x: s * half * .9, y: 300, vx: -s * rnd(40, 420), vy: rnd(-880, -420), g: 620, s: rnd(.6, 1.25), c: Math.random() * 5 | 0, a: 0, w: rnd(-4, 4), life: 4 });
+  }
+}
+
+/* ---------- 绘制 ---------- */
+function at(x, y, r, sx, sy, fn) { g.save(); g.translate(x, y); if (r) g.rotate(r); g.scale(sx, sy); fn(); g.restore(); }
+function soft(x, y, rx, ry, a) {
+  at(x, y, 0, rx, ry, () => {
+    const q = g.createRadialGradient(0, 0, 0, 0, 0, 1); q.addColorStop(0, `rgba(74,62,32,${a})`); q.addColorStop(1, 'rgba(74,62,32,0)');
+    g.fillStyle = q; g.fillRect(-1, -1, 2, 2);
+  });
+}
+function drawCarrot() {
+  if (mode === 'leaf' || mode === 'done') return;
+  at(car.x, car.y, car.r, 1, 1, () => {
+    g.translate(0, -car.eaten);
+    at(0, 142, Math.PI, 1, 1, () => put(S.leaf, 0, -36));
+    if (car.eaten > 146) return;
+    if (car.eaten > 1) { // 咬痕：波浪形缺口
+      const e = car.eaten; g.beginPath(); g.moveTo(-45, e);
+      for (let i = 0; i < 5; i++) g.quadraticCurveTo(-45 + i * 18 + 9, e + 11, -45 + (i + 1) * 18, e);
+      g.lineTo(45, 180); g.lineTo(-45, 180); g.closePath(); g.clip();
+    }
+    put(S.carrot, 0, 76);
+  });
+}
+const back = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
+function draw() {
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const hy = oy + 236 * K;
+  let q = g.createLinearGradient(0, 0, 0, hy);
+  q.addColorStop(0, '#74b3da'); q.addColorStop(1, '#b4d9ea'); g.fillStyle = q; g.fillRect(0, 0, W, hy + 2);
+  q = g.createLinearGradient(0, hy - 14 * K, 0, H);
+  q.addColorStop(0, 'rgba(172,168,118,0)'); q.addColorStop(clamp(28 * K / (H - hy + 14 * K), .01, .5), '#b3ae7c'); q.addColorStop(1, '#cbc490');
+  g.fillStyle = q; g.fillRect(0, hy - 14 * K, W, H);
+  g.translate(ox, oy); g.scale(K, K);
+
+  const half = W / K / 2, span = half * 2 + 300;
+  [[.1, -205, .8], [.45, -80, .62], [.8, -290, .7]].forEach(([p, y, s]) => {
+    const x = ((p * span + (calm ? 0 : T * 5)) % span) - span / 2; g.globalAlpha = .8; at(x, y, 0, s, s, () => put(S.cloud)); g.globalAlpha = 1;
+  });
+
+  // 年份：6 掉下去，7 蹦出来
+  const fin = mode === 'done';
+  ['d2', 'd0', 'd2'].forEach((d, i) => at(-96 + i * 64, -240 + Math.sin(T * 1.6 + i * .7) * 3, 0, 1, 1, () => put(S[d])));
+  if (!fin) at(96, -240 + Math.sin(T * 1.6 + 2.1) * 3, bites * .13, 1, 1, () => put(S.d6));
+  else {
+    if (mt < 1.2) at(96 + mt * 90, -240 - 160 * mt + 700 * mt * mt, .4 + mt * 5, 1, 1, () => put(S.d6));
+    const s = mt < .15 ? 0 : back(clamp((mt - .15) / .5, 0, 1)) * 1.12;
+    if (s > 0) at(98, -242 + Math.sin(T * 1.6 + 2.1) * 3, .06, s, s, () => put(S.d7));
+  }
+
+  // 小猪
+  const hop = fin && !calm ? Math.abs(Math.sin(mt * 5.5)) * 24 * Math.exp(-mt * .35) : 0;
+  const br = Math.sin(T * 2.2) * .008, sq = Math.sin(T * 26) * poke * .035;
+  soft(0, 292, 165 - hop, 26, .5 - hop * .006);
+  g.save(); g.translate(0, 290 - hop); g.scale(1 + sq - br, 1 - sq + br); g.translate(0, -290);
+  const tilt = mode === 'eat' ? 0 : Math.sin(T * 1.3) * .016;
+  g.save(); g.translate(0, 288); g.rotate(tilt); g.scale(1 + chew * .008, 1 - chew * .01); g.translate(0, -288);
+  const tw = Math.sin(T * 3) ** 12 * .12;
+  at(-96, -92, -.42 - tw, 1, 1, () => put(S.ear)); at(96, -92, .42 + tw, 1, 1, () => put(S.ear));
+  put(S.pig, 0, 87);
+  // 眼睛会看着胡萝卜
+  const m = along(car, 70), gx = fin ? 0 : clamp(m.x / 60, -1, 1) * 2.5, gy = fin || mode === 'idle' ? 0 : clamp((m.y - 10) / 120, -1, 1) * 2.5;
+  const happy = fin || mode === 'leaf' || (mode === 'eat' && open < .4) || poke > .3;
+  for (const s of [-1, 1]) at(s * 64 + gx, 4 + gy, 0, 1, 1, () => {
+    g.lineCap = 'round';
+    if (happy) { g.strokeStyle = '#3c1d17'; g.lineWidth = 5; g.beginPath(); g.arc(0, 6, 11, Math.PI * 1.12, Math.PI * 1.88); g.stroke(); return; }
+    g.scale(1, blink < 0 ? .12 : 1);
+    const e = g.createRadialGradient(-2, 4, 1, 0, 0, 13); e.addColorStop(0, '#6b3a2c'); e.addColorStop(1, '#25100d');
+    g.fillStyle = e; g.beginPath(); g.ellipse(0, 0, 11.5, 12.5, 0, 0, TAU); g.fill();
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(-3.5, -4.5, 3.6, 0, TAU); g.arc(4, 4, 1.6, 0, TAU); g.fill();
+  });
+  // 嘴
+  const o = fin ? .55 : open;
+  if (o > .12) {
+    at(0, 45, 0, 1, 1, () => {
+      g.beginPath(); g.ellipse(0, 7 * o, 10 + 9 * o, 17 * o, 0, 0, TAU); g.fillStyle = '#8e3434'; g.fill(); g.clip();
+      g.fillStyle = '#ef8580'; g.beginPath(); g.ellipse(0, 20 * o, 12, 9 * o, 0, 0, TAU); g.fill();
+    });
+  } else {
+    g.strokeStyle = '#b4544c'; g.lineWidth = 3.4; g.lineCap = 'round'; g.beginPath(); g.arc(0, 40 + chew * 2, 10, .2 * Math.PI, .8 * Math.PI); g.stroke();
+  }
+  if (mode === 'eat') drawCarrot();
+  put(S.snout, 0, 21 + chew * 1.5);
+  g.fillStyle = '#b24f4a'; for (const s of [-1, 1]) { g.beginPath(); g.ellipse(s * 10, 20, 4.2, 6.2, 0, 0, TAU); g.fill(); }
+  // 吃剩的叶子飞到头顶，变成小苗
+  if (mode === 'leaf' || fin) {
+    const t = fin ? 1 : ease(clamp(mt / .65, 0, 1));
+    at(Math.sin(t * Math.PI) * 170, mix(50, -104, t), mix(Math.PI, 0, t) + (t === 1 ? Math.sin(T * 5) * .1 : 0), 1, 1, () => put(S.leaf, 0, -36));
+  }
+  at(-90, 146, aL, 1, 1, () => put(S.arm, 28, 0)); at(90, 146, aR, 1, 1, () => put(S.arm, 28, 0));
+  g.restore();
+  g.restore();
+
+  // 头顶倒数 3 2 1
+  const mark = mode === 'eat' && bites ? 'd' + (4 - bites) : null;
+  if (mark) {
+    const v = mt / BITE % 1, sc = .6 * (v < .34 ? 1 : back(clamp((v - .34) * 5, 0, 1)));
+    at(12, -146 + Math.sin(T * 2.4) * 4, .12, sc, sc, () => put(S[mark]));
+  }
+  if (mode !== 'eat') {
+    if (mode === 'idle') soft(4, 366, 125, 18, .4);
+    const hopC = mode === 'idle' && !calm ? Math.max(0, Math.sin(T * 2.6)) ** 6 * 8 : 0;
+    car.y -= hopC; drawCarrot(); car.y += hopC;
+  }
+  for (const p of parts) at(p.x, p.y, p.a, p.s, p.s, () => put(S.pom[p.c]));
+}
+
+bake(); go('idle'); layout(); addEventListener('resize', layout);
+let last = performance.now();
+requestAnimationFrame(function loop(n) {
+  update(clamp((n - last) / 1000, 0, .05)); last = n; draw(); requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
